@@ -24,6 +24,8 @@ from jsonschema_rs import ValidationError
 from requests.models import CaseInsensitiveDict
 
 from schemathesis import auths
+from schemathesis._perf_profile import event as _perf_event
+from schemathesis._perf_profile import timer as _perf_timer
 from schemathesis.auths import AuthStorage, AuthStorageMark
 from schemathesis.config import GenerationConfig, ProjectConfig
 from schemathesis.core import INJECTED_PATH_PARAMETER_KEY, NOT_SET, NotSet, SpecificationFeature, media_types
@@ -121,7 +123,12 @@ def create_test(
         **config.as_strategy_kwargs,
     }
     generation = config.project.generation_for(operation=operation)
-    strategy = st.one_of(operation.as_strategy(generation_mode=mode, **strategy_kwargs) for mode in generation.modes)
+    _op_label = getattr(operation, "label", None) or f"{operation.method.upper()} {operation.path}"
+    with _perf_timer("builder.create_test_strategy", op_label=_op_label):
+        strategy = st.one_of(
+            operation.as_strategy(generation_mode=mode, **strategy_kwargs) for mode in generation.modes
+        )
+    _perf_event("strategy_built", op_label=_op_label, modes=[str(m) for m in generation.modes])
 
     hypothesis_test = create_base_test(
         test_function=test_func,

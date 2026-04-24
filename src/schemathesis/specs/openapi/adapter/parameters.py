@@ -8,6 +8,9 @@ from itertools import chain
 from random import Random
 from typing import TYPE_CHECKING, Any, cast
 
+from schemathesis._perf_profile import event as _perf_event
+from schemathesis._perf_profile import schema_digest as _perf_schema_digest
+from schemathesis._perf_profile import timer as _perf_timer
 from schemathesis.config import GenerationConfig
 from schemathesis.core import NOT_SET, NotSet
 from schemathesis.core.adapter import OperationParameter
@@ -899,6 +902,12 @@ class OpenApiParameterSet(ParameterSet):
         use_cache = extra_data_source is None and mix_examples
 
         if use_cache and cache_key in self._strategy_cache:
+            _perf_event(
+                "params_strategy_cache_hit",
+                op_label=getattr(operation, "label", ""),
+                location=str(self.location),
+                mode=str(generation_mode),
+            )
             return self._strategy_cache[cache_key]
 
         # Import here to avoid circular dependency
@@ -943,15 +952,23 @@ class OpenApiParameterSet(ParameterSet):
             strategy = st.none()
         else:
             assert isinstance(operation.schema, OpenApiSchema)
-            strategy = strategy_factory(
-                schema_obj,
-                operation.label,
-                self.location,
-                None,
-                generation_config,
-                operation.schema.adapter.jsonschema_validator_cls,
-                self.name_to_uri,
-            )
+            _schema_hash = _perf_schema_digest(schema_obj)
+            with _perf_timer(
+                "params.strategy_factory",
+                op_label=operation.label,
+                location=str(self.location),
+                mode=str(generation_mode),
+                schema_hash=_schema_hash,
+            ):
+                strategy = strategy_factory(
+                    schema_obj,
+                    operation.label,
+                    self.location,
+                    None,
+                    generation_config,
+                    operation.schema.adapter.jsonschema_validator_cls,
+                    self.name_to_uri,
+                )
 
             # For negative strategies, we need to handle GeneratedValue wrappers
             is_negative = strategy_factory is make_negative_strategy

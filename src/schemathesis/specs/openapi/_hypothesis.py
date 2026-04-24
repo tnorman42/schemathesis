@@ -12,6 +12,9 @@ from hypothesis import strategies as st
 from hypothesis_jsonschema import from_schema
 from requests.structures import CaseInsensitiveDict
 
+from schemathesis._perf_profile import event as _perf_event
+from schemathesis._perf_profile import schema_digest as _perf_schema_digest
+from schemathesis._perf_profile import timer as _perf_timer
 from schemathesis.config import GenerationConfig
 from schemathesis.core import NOT_SET, media_types
 from schemathesis.core.control import SkipTest
@@ -809,12 +812,27 @@ def make_positive_strategy(
 ) -> st.SearchStrategy:
     """Strategy for generating values that fit the schema."""
     custom_formats = _build_custom_formats(generation_config, GenerationMode.POSITIVE)
-    return from_schema(
-        schema,
-        custom_formats=custom_formats,
-        allow_x00=generation_config.allow_x00,
-        codec=generation_config.codec,
+    _schema_hash = _perf_schema_digest(schema)
+    with _perf_timer(
+        "_hypothesis.from_schema_positive",
+        op_label=operation_name,
+        location=str(location),
+        schema_hash=_schema_hash,
+    ):
+        result = from_schema(
+            schema,
+            custom_formats=custom_formats,
+            allow_x00=generation_config.allow_x00,
+            codec=generation_config.codec,
+        )
+    _perf_event(
+        "from_schema_called",
+        op_label=operation_name,
+        location=str(location),
+        schema_hash=_schema_hash,
+        mode="positive",
     )
+    return result
 
 
 def _can_skip_header_filter(schema: dict[str, Any]) -> bool:
@@ -832,16 +850,31 @@ def make_negative_strategy(
     name_to_uri: dict[str, str] | None = None,
 ) -> st.SearchStrategy:
     custom_formats = _build_custom_formats(generation_config, GenerationMode.NEGATIVE)
-    return negative_schema(
-        schema,
-        operation_name=operation_name,
-        location=location,
-        media_type=media_type,
-        custom_formats=custom_formats,
-        generation_config=generation_config,
-        validator_cls=validator_cls,
-        name_to_uri=name_to_uri,
+    _schema_hash = _perf_schema_digest(schema)
+    with _perf_timer(
+        "_hypothesis.negative_schema",
+        op_label=operation_name,
+        location=str(location),
+        schema_hash=_schema_hash,
+    ):
+        result = negative_schema(
+            schema,
+            operation_name=operation_name,
+            location=location,
+            media_type=media_type,
+            custom_formats=custom_formats,
+            generation_config=generation_config,
+            validator_cls=validator_cls,
+            name_to_uri=name_to_uri,
+        )
+    _perf_event(
+        "from_schema_called",
+        op_label=operation_name,
+        location=str(location),
+        schema_hash=_schema_hash,
+        mode="negative",
     )
+    return result
 
 
 GENERATOR_MODE_TO_STRATEGY_FACTORY = {

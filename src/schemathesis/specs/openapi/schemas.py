@@ -42,6 +42,9 @@ from schemathesis.specs.openapi.adapter.protocol import SpecificationAdapter
 from schemathesis.specs.openapi.adapter.security import OpenApiSecurity, OpenApiSecurityParameters
 from schemathesis.specs.openapi.analysis import OpenAPIAnalysis
 
+from schemathesis._perf_profile import event as _perf_event
+from schemathesis._perf_profile import timer as _perf_timer
+
 from ...generation import GenerationMode
 from ...hooks import HookContext, HookDispatcher
 from ...schemas import APIOperation, APIOperationMap, ApiStatistic, BaseSchema, OperationDefinition
@@ -332,13 +335,21 @@ class OpenApiSchema(BaseSchema):
                         try:
                             if should_skip(path, method, entry):
                                 continue
-                            parameters = iter_parameters(entry, shared_parameters)
-                            operation = make_operation(
-                                path,
-                                method,
-                                parameters,
-                                entry,
-                                scope,
+                            with _perf_timer("schemas.iter_parameters", path=path, method=method):
+                                parameters = iter_parameters(entry, shared_parameters)
+                            with _perf_timer("schemas.make_operation", path=path, method=method):
+                                operation = make_operation(
+                                    path,
+                                    method,
+                                    parameters,
+                                    entry,
+                                    scope,
+                                )
+                            _perf_event(
+                                "operation_produced",
+                                op_label=getattr(operation, "label", f"{method} {path}"),
+                                path=path,
+                                method=method,
                             )
                             yield Ok(operation)
                         except SCHEMA_PARSING_ERRORS as exc:
