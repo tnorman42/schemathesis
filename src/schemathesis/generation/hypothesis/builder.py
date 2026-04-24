@@ -114,6 +114,10 @@ def create_test(
     config: HypothesisTestConfig,
 ) -> Callable:
     """Create a Hypothesis test."""
+    import time as _perf_time
+    _op_label = getattr(operation, "label", None) or f"{operation.method.upper()} {operation.path}"
+    _create_test_wall_start = _perf_time.perf_counter()
+    _create_test_cpu_start = _perf_time.process_time()
     hook_dispatcher = HookDispatcherMark.get(test_func)
     auth_storage = AuthStorageMark.get(test_func)
 
@@ -123,19 +127,19 @@ def create_test(
         **config.as_strategy_kwargs,
     }
     generation = config.project.generation_for(operation=operation)
-    _op_label = getattr(operation, "label", None) or f"{operation.method.upper()} {operation.path}"
     with _perf_timer("builder.create_test_strategy", op_label=_op_label):
         strategy = st.one_of(
             operation.as_strategy(generation_mode=mode, **strategy_kwargs) for mode in generation.modes
         )
     _perf_event("strategy_built", op_label=_op_label, modes=[str(m) for m in generation.modes])
 
-    hypothesis_test = create_base_test(
-        test_function=test_func,
-        strategy=strategy,
-        args=config.given_args,
-        kwargs=config.given_kwargs,
-    )
+    with _perf_timer("builder.create_base_test", op_label=_op_label):
+        hypothesis_test = create_base_test(
+            test_function=test_func,
+            strategy=strategy,
+            args=config.given_args,
+            kwargs=config.given_kwargs,
+        )
 
     ApiOperationMark.set(hypothesis_test, operation)
 
@@ -215,13 +219,14 @@ def create_test(
                 param_names = ", ".join(sorted(config.given_kwargs.keys()))
                 raise IncorrectUsage(format_given_and_schema_examples_error(param_names))
 
-        hypothesis_test = add_examples(
-            hypothesis_test,
-            operation,
-            fill_missing=phases_config.examples.fill_missing,
-            hook_dispatcher=hook_dispatcher,
-            **strategy_kwargs,
-        )
+        with _perf_timer("builder.add_examples", op_label=_op_label):
+            hypothesis_test = add_examples(
+                hypothesis_test,
+                operation,
+                fill_missing=phases_config.examples.fill_missing,
+                hook_dispatcher=hook_dispatcher,
+                **strategy_kwargs,
+            )
 
     if (
         HypothesisTestMode.COVERAGE in config.modes
@@ -231,16 +236,17 @@ def create_test(
         and not config.given_kwargs
     ):
         phases_config = config.project.phases_for(operation=operation)
-        hypothesis_test = add_coverage(
-            hypothesis_test,
-            operation,
-            generation.modes,
-            auth_storage,
-            config.as_strategy_kwargs,
-            generate_duplicate_query_parameters=phases_config.coverage.generate_duplicate_query_parameters,
-            unexpected_methods=phases_config.coverage.unexpected_methods,
-            generation_config=generation,
-        )
+        with _perf_timer("builder.add_coverage", op_label=_op_label):
+            hypothesis_test = add_coverage(
+                hypothesis_test,
+                operation,
+                generation.modes,
+                auth_storage,
+                config.as_strategy_kwargs,
+                generate_duplicate_query_parameters=phases_config.coverage.generate_duplicate_query_parameters,
+                unexpected_methods=phases_config.coverage.unexpected_methods,
+                generation_config=generation,
+            )
 
     injected_path_parameter_names = [
         parameter.name
@@ -255,6 +261,24 @@ def create_test(
         MissingPathParameters.set(hypothesis_test, error)
 
     setattr(hypothesis_test, SETTINGS_ATTRIBUTE_NAME, settings)
+
+    # Emit total create_test time. This captures EVERYTHING inside create_test,
+    # including settings merging, add_examples, add_coverage, path-param
+    # validation, etc. — the sub-timers above cover distinct phases; the
+    # TOTAL is the sum including the unmeasured interstitials (settings
+    # merge, path-param check, metadata set).
+    from schemathesis._perf_profile import PROFILE_ENABLED as _perf_enabled
+    from schemathesis._perf_profile import _emit as _perf_emit  # type: ignore[attr-defined]
+    if _perf_enabled:
+        _wall = (_perf_time.perf_counter() - _create_test_wall_start) * 1000.0
+        _cpu = (_perf_time.process_time() - _create_test_cpu_start) * 1000.0
+        _perf_emit({
+            "kind": "timer",
+            "label": "builder.create_test_TOTAL",
+            "wall_ms": _wall,
+            "cpu_ms": _cpu,
+            "op_label": _op_label,
+        })
 
     return hypothesis_test
 

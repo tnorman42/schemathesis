@@ -15,6 +15,8 @@ from jsonschema.exceptions import SchemaError
 from pluggy import Result as PluggyResult
 from pytest_subtests.plugin import SubTestReport
 
+from schemathesis._perf_profile import event as _perf_event
+from schemathesis._perf_profile import timer as _perf_timer
 from schemathesis.core.compat import BaseExceptionGroup
 from schemathesis.core.control import SkipTest
 from schemathesis.core.errors import (
@@ -163,18 +165,20 @@ class SchemathesisCase(PyCollector):
 
                 # Use fuzzing phase settings if fuzzing is enabled, since only fuzzing uses max_examples
                 phase = "fuzzing" if HypothesisTestMode.FUZZING in modes else None
-                funcobj = create_test(
-                    operation=operation,
-                    test_func=self.test_function,
-                    config=HypothesisTestConfig(
-                        modes=modes,
-                        settings=self.schema.config.get_hypothesis_settings(operation=operation, phase=phase),
-                        given_kwargs=self.given_kwargs,
-                        project=self.schema.config,
-                        as_strategy_kwargs=as_strategy_kwargs,
-                        seed=self.schema.config.seed,
-                    ),
-                )
+                _op_label_for_timer = getattr(operation, "label", None) or f"{operation.method.upper()} {operation.path}"
+                with _perf_timer("pytest._gen_items.create_test_call", op_label=_op_label_for_timer):
+                    funcobj = create_test(
+                        operation=operation,
+                        test_func=self.test_function,
+                        config=HypothesisTestConfig(
+                            modes=modes,
+                            settings=self.schema.config.get_hypothesis_settings(operation=operation, phase=phase),
+                            given_kwargs=self.given_kwargs,
+                            project=self.schema.config,
+                            as_strategy_kwargs=as_strategy_kwargs,
+                            seed=self.schema.config.seed,
+                        ),
+                    )
                 if inspect.iscoroutinefunction(self.test_function):
                     # `pytest-trio` expects a coroutine function
                     if is_trio_test:
@@ -192,41 +196,45 @@ class SchemathesisCase(PyCollector):
                 name += f"[{error.path}]"
 
         cls = self._get_class_parent()
-        definition: FunctionDefinition = FunctionDefinition.from_parent(
-            name=self.name, parent=self.parent, callobj=funcobj
-        )
-        fixturemanager = self.session._fixturemanager
-        fixtureinfo = fixturemanager.getfixtureinfo(definition, funcobj, cls)
+        _fixtureinfo_label = name if 'name' in dir() else getattr(result.ok() if isinstance(result, Ok) else None, 'label', '?')
+        with _perf_timer("pytest._gen_items.fixtureinfo", op_label=_fixtureinfo_label):
+            definition: FunctionDefinition = FunctionDefinition.from_parent(
+                name=self.name, parent=self.parent, callobj=funcobj
+            )
+            fixturemanager = self.session._fixturemanager
+            fixtureinfo = fixturemanager.getfixtureinfo(definition, funcobj, cls)
 
-        metafunc = self._parametrize(cls, definition, fixtureinfo)
+        with _perf_timer("pytest._gen_items.parametrize", op_label=_fixtureinfo_label):
+            metafunc = self._parametrize(cls, definition, fixtureinfo)
 
         if isinstance(self.parent, Class):
             # On pytest 7, Class collects the test methods directly, therefore
             funcobj = partial(funcobj, self.parent.obj)
 
-        if not metafunc._calls:
-            yield SchemathesisFunction.from_parent(
-                name=name,
-                parent=self.parent,
-                callobj=funcobj,
-                fixtureinfo=fixtureinfo,
-                test_func=self.test_function,
-                originalname=self.name,
-            )
-        else:
-            fixtureinfo.prune_dependency_tree()
-            for callspec in metafunc._calls:
-                subname = f"{name}[{callspec.id}]"
+        with _perf_timer("pytest._gen_items.from_parent", op_label=_fixtureinfo_label):
+            if not metafunc._calls:
                 yield SchemathesisFunction.from_parent(
-                    self.parent,
-                    name=subname,
-                    callspec=callspec,
+                    name=name,
+                    parent=self.parent,
                     callobj=funcobj,
                     fixtureinfo=fixtureinfo,
-                    keywords={callspec.id: True},
-                    originalname=name,
                     test_func=self.test_function,
+                    originalname=self.name,
                 )
+            else:
+                fixtureinfo.prune_dependency_tree()
+                for callspec in metafunc._calls:
+                    subname = f"{name}[{callspec.id}]"
+                    yield SchemathesisFunction.from_parent(
+                        self.parent,
+                        name=subname,
+                        callspec=callspec,
+                        callobj=funcobj,
+                        fixtureinfo=fixtureinfo,
+                        keywords={callspec.id: True},
+                        originalname=name,
+                        test_func=self.test_function,
+                    )
 
     def _get_class_parent(self) -> type | None:
         clscol = self.getparent(Class)
@@ -248,8 +256,11 @@ class SchemathesisCase(PyCollector):
 
     def collect(self) -> list[Function]:  # type: ignore[return]
         """Generate different test items for all API operations available in the given schema."""
+        _perf_event("pytest.collect_start", nodeid=self.nodeid)
         try:
-            items = [item for operation in self.schema.get_all_operations() for item in self._gen_items(operation)]
+            with _perf_timer("pytest.collect_TOTAL", nodeid=self.nodeid):
+                items = [item for operation in self.schema.get_all_operations() for item in self._gen_items(operation)]
+            _perf_event("pytest.collect_end", nodeid=self.nodeid, item_count=len(items))
             if not items:
                 fail_on_no_matches(self.nodeid)
             return items
